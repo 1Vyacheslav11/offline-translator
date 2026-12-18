@@ -18,10 +18,7 @@ jobs:
         include:
           - abi: arm64-v8a
             label: arm64
-            tasks: assembleFullRelease assembleNoAccessibilityRelease
-          - abi: armeabi-v7a
-            label: armv7
-            tasks: assembleFullRelease
+            tasks: assembleFullDebug
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
