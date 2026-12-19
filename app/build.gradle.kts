@@ -371,6 +371,7 @@ dependencies {
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
+  implementation(files("libs/sherpa-onnx-1.12.21.aar"))
   detektPlugins(project(":detekt-rules"))
 }
 
