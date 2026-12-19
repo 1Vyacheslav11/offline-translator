@@ -61,7 +61,7 @@ private fun rememberInputSources(
   isAutoSource: Boolean,
 ): List<InputSource> {
   val context = LocalContext.current
-  val speechInput = rememberSpeechInput(input = input, from = from, onMessage = onMessage)
+  val speechInput = rememberOfflineSpeechInput(input = input, from = from, onMessage = onMessage)
   val screen =
     InputSource(
       iconRes = R.drawable.videocam,
