@@ -9,11 +9,13 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -26,7 +28,9 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineToneCtcModelConfig
 import dev.davidv.translator.Language
 import dev.davidv.translator.TranslatorMessage
+import kotlin.math.abs
 
+private const val TAG = "OfflineSpeech"
 private const val SAMPLE_RATE = 16000
 private const val MAX_RECORD_MS = 30000L
 
@@ -40,6 +44,9 @@ class OfflineRussianRecognizer(
   var isRecording: Boolean = false
     private set
 
+  fun isLoaded(): Boolean = recognizer != null
+
+  @Synchronized
   private fun ensureLoaded(): OnlineRecognizer {
     recognizer?.let { return it }
     val config =
@@ -61,8 +68,19 @@ class OfflineRussianRecognizer(
     return created
   }
 
+  fun preload() {
+    Thread {
+      try {
+        ensureLoaded()
+      } catch (e: Throwable) {
+        Log.e(TAG, "preload failed", e)
+      }
+    }.start()
+  }
+
   @SuppressLint("MissingPermission")
   fun start(
+    onReady: () -> Unit,
     onPartial: (String) -> Unit,
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
@@ -83,7 +101,7 @@ class OfflineRussianRecognizer(
             )
           audio =
             AudioRecord(
-              MediaRecorder.AudioSource.VOICE_RECOGNITION,
+              MediaRecorder.AudioSource.MIC,
               SAMPLE_RATE,
               AudioFormat.CHANNEL_IN_MONO,
               AudioFormat.ENCODING_PCM_16BIT,
@@ -94,13 +112,21 @@ class OfflineRussianRecognizer(
             return@Thread
           }
           audio.startRecording()
+          onReady()
           val buffer = ShortArray(SAMPLE_RATE / 10)
           var lastText = ""
           var heardSpeech = false
+          var totalSamples = 0L
+          var maxAmp = 0
           val startedAt = System.currentTimeMillis()
           while (isRecording) {
             val n = audio.read(buffer, 0, buffer.size)
             if (n <= 0) continue
+            totalSamples += n
+            for (i in 0 until n) {
+              val a = abs(buffer[i].toInt())
+              if (a > maxAmp) maxAmp = a
+            }
             val samples = FloatArray(n) { buffer[it] / 32768f }
             stream.acceptWaveform(samples, SAMPLE_RATE)
             while (rec.isReady(stream)) {
@@ -109,6 +135,7 @@ class OfflineRussianRecognizer(
             val text = rec.getResult(stream).text
             if (text != lastText) {
               lastText = text
+              Log.d(TAG, "partial: $text")
               onPartial(text)
             }
             if (text.isNotBlank()) heardSpeech = true
@@ -117,14 +144,21 @@ class OfflineRussianRecognizer(
             }
             if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
           }
+          stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
           stream.inputFinished()
           while (rec.isReady(stream)) {
             rec.decode(stream)
           }
           val finalText = rec.getResult(stream).text.trim()
           stream.release()
-          onFinal(finalText)
+          Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp")
+          if (finalText.isBlank()) {
+            onError("Нет текста. Звук: отсчётов=$totalSamples, пик=$maxAmp из 32768")
+          } else {
+            onFinal(finalText)
+          }
         } catch (e: Throwable) {
+          Log.e(TAG, "recognition failed", e)
           onError("Ошибка распознавания: ${e.message}")
         } finally {
           try {
@@ -173,25 +207,26 @@ fun rememberOfflineSpeechInput(
     onDispose { recognizer.release() }
   }
 
+  LaunchedEffect(from.code) {
+    if (from.code == "ru") recognizer.preload()
+  }
+
   fun toast(text: String) {
     main.post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
   }
 
   fun startListening() {
     val base = currentInput
-    toast("Говорите…")
+    if (!recognizer.isLoaded()) toast("Загрузка модели, подождите…")
     recognizer.start(
+      onReady = { toast("Говорите…") },
       onPartial = { partial ->
         if (partial.isNotBlank()) {
           main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, partial))) }
         }
       },
       onFinal = { spoken ->
-        if (spoken.isBlank()) {
-          toast("Речь не распознана")
-        } else {
-          main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, spoken))) }
-        }
+        main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, spoken))) }
       },
       onError = { message -> toast(message) },
     )
