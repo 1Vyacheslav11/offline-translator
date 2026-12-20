@@ -33,6 +33,7 @@ jobs:
         tar xjf model.tar.bz2
         cp sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx app/src/main/assets/asr/
         cp sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt app/src/main/assets/asr/
+        cp sherpa-onnx-streaming-t-one-russian-2025-09-08/0.wav app/src/main/assets/asr/test.wav
         rm -rf model.tar.bz2 sherpa-onnx-streaming-t-one-russian-2025-09-08
     - name: Compute image tag
       id: img
