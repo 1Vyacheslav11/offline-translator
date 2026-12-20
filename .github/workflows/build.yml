@@ -28,7 +28,7 @@ jobs:
     - name: Download sherpa-onnx library and Russian model
       run: |
         mkdir -p app/libs app/src/main/assets/asr
-        curl -L --fail -o app/libs/sherpa-onnx-1.12.21.aar https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-1.12.21.aar
+        curl -L --fail -o app/libs/sherpa-onnx-2.0.3.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
         curl -L --fail -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-t-one-russian-2025-09-08.tar.bz2
         tar xjf model.tar.bz2
         cp sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx app/src/main/assets/asr/
