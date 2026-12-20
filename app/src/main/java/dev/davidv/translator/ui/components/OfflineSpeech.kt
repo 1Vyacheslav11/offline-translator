@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,7 @@ import kotlin.math.abs
 private const val TAG = "OfflineSpeech"
 private const val SAMPLE_RATE = 16000
 private const val MAX_RECORD_MS = 30000L
+private const val UI_UPDATE_INTERVAL_MS = 700L
 
 class OfflineRussianRecognizer(
   private val context: Context,
@@ -242,11 +244,14 @@ fun rememberOfflineSpeechInput(
 
   fun startListening() {
     val base = currentInput
+    var lastUiUpdate = 0L
     if (!recognizer.isLoaded()) toast("Загрузка модели, подождите…")
     recognizer.start(
       onReady = { toast("Говорите…") },
       onPartial = { partial ->
-        if (partial.isNotBlank()) {
+        val now = SystemClock.uptimeMillis()
+        if (partial.isNotBlank() && now - lastUiUpdate >= UI_UPDATE_INTERVAL_MS) {
+          lastUiUpdate = now
           main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, partial))) }
         }
       },
