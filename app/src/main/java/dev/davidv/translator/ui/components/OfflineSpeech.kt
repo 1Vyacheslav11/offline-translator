@@ -68,14 +68,39 @@ class OfflineRussianRecognizer(
     return created
   }
 
-  fun preload() {
+  fun preload(onDone: (String) -> Unit = {}) {
     Thread {
       try {
         ensureLoaded()
+        onDone(selfTest())
       } catch (e: Throwable) {
         Log.e(TAG, "preload failed", e)
+        onDone("ошибка: ${e.message}")
       }
     }.start()
+  }
+
+  private fun selfTest(): String {
+    val rec = ensureLoaded()
+    val bytes = context.assets.open("asr/test.wav").use { it.readBytes() }
+    val n = (bytes.size - 44) / 2
+    val samples =
+      FloatArray(n) {
+        val lo = bytes[44 + it * 2].toInt() and 0xff
+        val hi = bytes[45 + it * 2].toInt()
+        ((hi shl 8) or lo).toShort() / 32768f
+      }
+    val stream = rec.createStream()
+    stream.acceptWaveform(samples, 8000)
+    stream.acceptWaveform(FloatArray(8000), 8000)
+    stream.inputFinished()
+    while (rec.isReady(stream)) {
+      rec.decode(stream)
+    }
+    val text = rec.getResult(stream).text.trim()
+    stream.release()
+    Log.d(TAG, "selftest: '$text'")
+    return if (text.isBlank()) "ПУСТО" else text
   }
 
   @SuppressLint("MissingPermission")
@@ -153,7 +178,7 @@ class OfflineRussianRecognizer(
           stream.release()
           Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp")
           if (finalText.isBlank()) {
-            onError("Нет текста. Звук: отсчётов=$totalSamples, пик=$maxAmp из 32768")
+            onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
           } else {
             onFinal(finalText)
           }
@@ -207,12 +232,12 @@ fun rememberOfflineSpeechInput(
     onDispose { recognizer.release() }
   }
 
-  LaunchedEffect(from.code) {
-    if (from.code == "ru") recognizer.preload()
+  fun toast(text: String) {
+    main.post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
   }
 
-  fun toast(text: String) {
-    main.post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+  LaunchedEffect(from.code) {
+    if (from.code == "ru") recognizer.preload { toast("Самотест модели: $it") }
   }
 
   fun startListening() {
