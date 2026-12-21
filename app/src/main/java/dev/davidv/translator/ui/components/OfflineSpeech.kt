@@ -27,6 +27,7 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineToneCtcModelConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import dev.davidv.translator.Language
 import dev.davidv.translator.TranslatorMessage
 import kotlin.math.abs
@@ -37,8 +38,10 @@ private const val MAX_RECORD_MS = 30000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
 private const val RECORD_BUFFER_SECONDS = 10
 
+// Offline recognizer: "ru" = T-one CTC, "en" = streaming zipformer transducer.
 class OfflineRussianRecognizer(
   private val context: Context,
+  private val lang: String = "ru",
 ) {
   private var recognizer: OnlineRecognizer? = null
   private var worker: Thread? = null
@@ -49,20 +52,38 @@ class OfflineRussianRecognizer(
 
   fun isLoaded(): Boolean = recognizer != null
 
+  private fun norm(text: String): String = if (lang == "en") text.lowercase() else text
+
   @Synchronized
   private fun ensureLoaded(): OnlineRecognizer {
     recognizer?.let { return it }
+    val modelConfig =
+      if (lang == "en") {
+        OnlineModelConfig(
+          transducer =
+            OnlineTransducerModelConfig(
+              encoder = "asr_en/encoder.onnx",
+              decoder = "asr_en/decoder.onnx",
+              joiner = "asr_en/joiner.onnx",
+            ),
+          tokens = "asr_en/tokens.txt",
+          numThreads = 2,
+          provider = "cpu",
+          debug = false,
+        )
+      } else {
+        OnlineModelConfig(
+          toneCtc = OnlineToneCtcModelConfig(model = "asr/model.onnx"),
+          tokens = "asr/tokens.txt",
+          numThreads = 2,
+          provider = "cpu",
+          debug = false,
+        )
+      }
     val config =
       OnlineRecognizerConfig(
         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-        modelConfig =
-          OnlineModelConfig(
-            toneCtc = OnlineToneCtcModelConfig(model = "asr/model.onnx"),
-            tokens = "asr/tokens.txt",
-            numThreads = 2,
-            provider = "cpu",
-            debug = false,
-          ),
+        modelConfig = modelConfig,
         enableEndpoint = true,
         decodingMethod = "greedy_search",
       )
@@ -75,7 +96,7 @@ class OfflineRussianRecognizer(
     Thread {
       try {
         ensureLoaded()
-        onDone(selfTest())
+        if (lang == "ru") onDone(selfTest())
       } catch (e: Throwable) {
         Log.e(TAG, "preload failed", e)
         onDone("ошибка: ${e.message}")
@@ -165,7 +186,7 @@ class OfflineRussianRecognizer(
             while (rec.isReady(stream)) {
               rec.decode(stream)
             }
-            val text = rec.getResult(stream).text
+            val text = norm(rec.getResult(stream).text)
             val chunkMs = SystemClock.elapsedRealtime() - t0
             chunks++
             sumChunkMs += chunkMs
@@ -187,11 +208,11 @@ class OfflineRussianRecognizer(
           while (rec.isReady(stream)) {
             rec.decode(stream)
           }
-          val finalText = rec.getResult(stream).text.trim()
+          val finalText = norm(rec.getResult(stream).text).trim()
           val endMs = SystemClock.elapsedRealtime() - endStart
           stream.release()
           val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
-          Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
+          Log.d(TAG, "final($lang): '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
           onStats("Конец: $endMs мс. Блок 100 мс: средн. $avgMs, макс. $maxChunkMs мс")
           if (finalText.isBlank()) {
             onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
@@ -229,8 +250,8 @@ private fun joinText(
   spoken: String,
 ): String = if (base.isBlank()) spoken else "${base.trimEnd()} $spoken"
 
-// Offline Russian speech input (sherpa-onnx, T-one). Other source languages
-// keep using the system recognizer.
+// Offline speech input (sherpa-onnx): Russian (T-one) and English (zipformer).
+// Other source languages keep using the system recognizer.
 @Composable
 fun rememberOfflineSpeechInput(
   input: String,
@@ -241,10 +262,12 @@ fun rememberOfflineSpeechInput(
   val googleInput = rememberSpeechInput(input = input, from = from, onMessage = onMessage)
   val currentInput by rememberUpdatedState(input)
   val currentOnMessage by rememberUpdatedState(onMessage)
-  val recognizer = remember { OfflineRussianRecognizer(context.applicationContext) }
+  val recognizer =
+    remember(from.code) { OfflineRussianRecognizer(context.applicationContext, from.code) }
   val main = remember { Handler(Looper.getMainLooper()) }
+  val supported = from.code == "ru" || from.code == "en"
 
-  DisposableEffect(Unit) {
+  DisposableEffect(recognizer) {
     onDispose { recognizer.release() }
   }
 
@@ -253,7 +276,7 @@ fun rememberOfflineSpeechInput(
   }
 
   LaunchedEffect(from.code) {
-    if (from.code == "ru") recognizer.preload { toast("Самотест модели: $it") }
+    if (supported) recognizer.preload { toast("Самотест модели: $it") }
   }
 
   fun startListening() {
@@ -286,7 +309,7 @@ fun rememberOfflineSpeechInput(
       }
     }
 
-  if (from.code != "ru") {
+  if (!supported) {
     return googleInput
   }
 
