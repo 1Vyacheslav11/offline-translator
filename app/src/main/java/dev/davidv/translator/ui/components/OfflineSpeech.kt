@@ -143,6 +143,10 @@ class OfflineRussianRecognizer(
         try {
           val rec = ensureLoaded()
           val stream = rec.createStream()
+          // The English model loses the first words without leading silence.
+          if (lang == "en") {
+            stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
+          }
           val minBuf =
             AudioRecord.getMinBufferSize(
               SAMPLE_RATE,
