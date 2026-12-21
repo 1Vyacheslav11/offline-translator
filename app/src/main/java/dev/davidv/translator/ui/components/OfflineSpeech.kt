@@ -24,6 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlinePunctuation
+import com.k2fsa.sherpa.onnx.OnlinePunctuationConfig
+import com.k2fsa.sherpa.onnx.OnlinePunctuationModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineToneCtcModelConfig
@@ -38,12 +41,14 @@ private const val MAX_RECORD_MS = 30000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
 private const val RECORD_BUFFER_SECONDS = 10
 
-// Offline recognizer: "ru" = T-one CTC, "en" = streaming zipformer transducer.
+// Offline recognizer: "ru" = T-one CTC, "en" = streaming zipformer transducer
+// (+ English punctuation/case model applied to the final text).
 class OfflineRussianRecognizer(
   private val context: Context,
   private val lang: String = "ru",
 ) {
   private var recognizer: OnlineRecognizer? = null
+  private var punct: OnlinePunctuation? = null
   private var worker: Thread? = null
 
   @Volatile
@@ -53,6 +58,33 @@ class OfflineRussianRecognizer(
   fun isLoaded(): Boolean = recognizer != null
 
   private fun norm(text: String): String = if (lang == "en") text.lowercase() else text
+
+  @Synchronized
+  private fun punctuate(text: String): String {
+    if (lang != "en" || text.isBlank()) return text
+    return try {
+      val p =
+        punct
+          ?: OnlinePunctuation(
+            assetManager = context.assets,
+            config =
+              OnlinePunctuationConfig(
+                model =
+                  OnlinePunctuationModelConfig(
+                    cnnBilstm = "punct_en/model.onnx",
+                    bpeVocab = "punct_en/bpe.vocab",
+                    numThreads = 1,
+                    debug = false,
+                    provider = "cpu",
+                  ),
+              ),
+          ).also { punct = it }
+      p.addPunctuation(text)
+    } catch (e: Throwable) {
+      Log.e(TAG, "punctuation failed", e)
+      text
+    }
+  }
 
   @Synchronized
   private fun ensureLoaded(): OnlineRecognizer {
@@ -96,6 +128,7 @@ class OfflineRussianRecognizer(
     Thread {
       try {
         ensureLoaded()
+        if (lang == "en") punctuate("warm up")
         if (lang == "ru") onDone(selfTest())
       } catch (e: Throwable) {
         Log.e(TAG, "preload failed", e)
@@ -212,7 +245,8 @@ class OfflineRussianRecognizer(
           while (rec.isReady(stream)) {
             rec.decode(stream)
           }
-          val finalText = norm(rec.getResult(stream).text).trim()
+          val rawText = norm(rec.getResult(stream).text).trim()
+          val finalText = punctuate(rawText)
           val endMs = SystemClock.elapsedRealtime() - endStart
           stream.release()
           val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
@@ -246,6 +280,8 @@ class OfflineRussianRecognizer(
     worker?.join(1000)
     recognizer?.release()
     recognizer = null
+    punct?.release()
+    punct = null
   }
 }
 
