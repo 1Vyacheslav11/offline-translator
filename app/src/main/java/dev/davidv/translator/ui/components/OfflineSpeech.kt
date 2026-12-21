@@ -23,14 +23,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
-import com.k2fsa.sherpa.onnx.OnlinePunctuation
-import com.k2fsa.sherpa.onnx.OnlinePunctuationConfig
-import com.k2fsa.sherpa.onnx.OnlinePunctuationModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineToneCtcModelConfig
-import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
 import dev.davidv.translator.Language
 import dev.davidv.translator.TranslatorMessage
 import kotlin.math.abs
@@ -41,81 +44,36 @@ private const val MAX_RECORD_MS = 30000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
 private const val RECORD_BUFFER_SECONDS = 10
 
-// Offline recognizer: "ru" = T-one CTC, "en" = streaming zipformer transducer
-// (+ English punctuation/case model applied to the final text).
+// Offline recognizer: "ru" = T-one CTC (streaming),
+// "en" = Whisper base.en (non-streaming) + Silero VAD to find the end of a phrase.
 class OfflineRussianRecognizer(
   private val context: Context,
   private val lang: String = "ru",
 ) {
   private var recognizer: OnlineRecognizer? = null
-  private var punct: OnlinePunctuation? = null
+  private var whisper: OfflineRecognizer? = null
   private var worker: Thread? = null
 
   @Volatile
   var isRecording: Boolean = false
     private set
 
-  fun isLoaded(): Boolean = recognizer != null
-
-  private fun norm(text: String): String = if (lang == "en") text.lowercase() else text
-
-  @Synchronized
-  private fun punctuate(text: String): String {
-    if (lang != "en" || text.isBlank()) return text
-    return try {
-      val p =
-        punct
-          ?: OnlinePunctuation(
-            assetManager = context.assets,
-            config =
-              OnlinePunctuationConfig(
-                model =
-                  OnlinePunctuationModelConfig(
-                    cnnBilstm = "punct_en/model.onnx",
-                    bpeVocab = "punct_en/bpe.vocab",
-                    numThreads = 1,
-                    debug = false,
-                    provider = "cpu",
-                  ),
-              ),
-          ).also { punct = it }
-      p.addPunctuation(text)
-    } catch (e: Throwable) {
-      Log.e(TAG, "punctuation failed", e)
-      text
-    }
-  }
+  fun isLoaded(): Boolean = recognizer != null || whisper != null
 
   @Synchronized
   private fun ensureLoaded(): OnlineRecognizer {
     recognizer?.let { return it }
-    val modelConfig =
-      if (lang == "en") {
-        OnlineModelConfig(
-          transducer =
-            OnlineTransducerModelConfig(
-              encoder = "asr_en/encoder.onnx",
-              decoder = "asr_en/decoder.onnx",
-              joiner = "asr_en/joiner.onnx",
-            ),
-          tokens = "asr_en/tokens.txt",
-          numThreads = 2,
-          provider = "cpu",
-          debug = false,
-        )
-      } else {
-        OnlineModelConfig(
-          toneCtc = OnlineToneCtcModelConfig(model = "asr/model.onnx"),
-          tokens = "asr/tokens.txt",
-          numThreads = 2,
-          provider = "cpu",
-          debug = false,
-        )
-      }
     val config =
       OnlineRecognizerConfig(
         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-        modelConfig = modelConfig,
+        modelConfig =
+          OnlineModelConfig(
+            toneCtc = OnlineToneCtcModelConfig(model = "asr/model.onnx"),
+            tokens = "asr/tokens.txt",
+            numThreads = 2,
+            provider = "cpu",
+            debug = false,
+          ),
         enableEndpoint = true,
         decodingMethod = "greedy_search",
       )
@@ -124,12 +82,61 @@ class OfflineRussianRecognizer(
     return created
   }
 
+  @Synchronized
+  private fun ensureWhisper(): OfflineRecognizer {
+    whisper?.let { return it }
+    val config =
+      OfflineRecognizerConfig(
+        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+        modelConfig =
+          OfflineModelConfig(
+            whisper =
+              OfflineWhisperModelConfig(
+                encoder = "asr_whisper/encoder.onnx",
+                decoder = "asr_whisper/decoder.onnx",
+                language = "en",
+                task = "transcribe",
+              ),
+            tokens = "asr_whisper/tokens.txt",
+            numThreads = 2,
+            provider = "cpu",
+            debug = false,
+          ),
+      )
+    val created = OfflineRecognizer(assetManager = context.assets, config = config)
+    whisper = created
+    return created
+  }
+
+  private fun newVad(): Vad {
+    val config =
+      VadModelConfig(
+        sileroVadModelConfig =
+          SileroVadModelConfig(
+            model = "vad/silero_vad.onnx",
+            threshold = 0.5f,
+            minSilenceDuration = 0.8f,
+            minSpeechDuration = 0.25f,
+            windowSize = 512,
+            maxSpeechDuration = 25f,
+          ),
+        sampleRate = SAMPLE_RATE,
+        numThreads = 1,
+        provider = "cpu",
+        debug = false,
+      )
+    return Vad(assetManager = context.assets, config = config)
+  }
+
   fun preload(onDone: (String) -> Unit = {}) {
     Thread {
       try {
-        ensureLoaded()
-        if (lang == "en") punctuate("warm up")
-        if (lang == "ru") onDone(selfTest())
+        if (lang == "en") {
+          ensureWhisper()
+        } else {
+          ensureLoaded()
+          onDone(selfTest())
+        }
       } catch (e: Throwable) {
         Log.e(TAG, "preload failed", e)
         onDone("ошибка: ${e.message}")
@@ -160,115 +167,231 @@ class OfflineRussianRecognizer(
     return if (text.isBlank()) "ПУСТО" else text
   }
 
-  @SuppressLint("MissingPermission")
   fun start(
     onReady: () -> Unit,
     onPartial: (String) -> Unit,
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
     onStats: (String) -> Unit = {},
+    onDecoding: () -> Unit = {},
   ) {
     if (isRecording) return
     isRecording = true
     worker =
       Thread {
-        var audio: AudioRecord? = null
-        try {
-          val rec = ensureLoaded()
-          val stream = rec.createStream()
-          // The English model loses the first words without leading silence.
-          if (lang == "en") {
-            stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
-          }
-          val minBuf =
-            AudioRecord.getMinBufferSize(
-              SAMPLE_RATE,
-              AudioFormat.CHANNEL_IN_MONO,
-              AudioFormat.ENCODING_PCM_16BIT,
-            )
-          audio =
-            AudioRecord(
-              MediaRecorder.AudioSource.MIC,
-              SAMPLE_RATE,
-              AudioFormat.CHANNEL_IN_MONO,
-              AudioFormat.ENCODING_PCM_16BIT,
-              maxOf(minBuf, SAMPLE_RATE * 2 * RECORD_BUFFER_SECONDS),
-            )
-          if (audio.state != AudioRecord.STATE_INITIALIZED) {
-            onError("Микрофон недоступен")
-            return@Thread
-          }
-          audio.startRecording()
-          onReady()
-          val buffer = ShortArray(SAMPLE_RATE / 10)
-          var lastText = ""
-          var heardSpeech = false
-          var totalSamples = 0L
-          var maxAmp = 0
-          var maxChunkMs = 0L
-          var sumChunkMs = 0L
-          var chunks = 0L
-          val startedAt = System.currentTimeMillis()
-          while (isRecording) {
-            val n = audio.read(buffer, 0, buffer.size)
-            if (n <= 0) continue
-            totalSamples += n
-            for (i in 0 until n) {
-              val a = abs(buffer[i].toInt())
-              if (a > maxAmp) maxAmp = a
-            }
-            val t0 = SystemClock.elapsedRealtime()
-            val samples = FloatArray(n) { buffer[it] / 32768f }
-            stream.acceptWaveform(samples, SAMPLE_RATE)
-            while (rec.isReady(stream)) {
-              rec.decode(stream)
-            }
-            val text = norm(rec.getResult(stream).text)
-            val chunkMs = SystemClock.elapsedRealtime() - t0
-            chunks++
-            sumChunkMs += chunkMs
-            if (chunkMs > maxChunkMs) maxChunkMs = chunkMs
-            if (text != lastText) {
-              lastText = text
-              Log.d(TAG, "partial: $text")
-              onPartial(text)
-            }
-            if (text.isNotBlank()) heardSpeech = true
-            if (rec.isEndpoint(stream)) {
-              if (heardSpeech) break else rec.reset(stream)
-            }
-            if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
-          }
-          val endStart = SystemClock.elapsedRealtime()
-          stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
-          stream.inputFinished()
-          while (rec.isReady(stream)) {
-            rec.decode(stream)
-          }
-          val rawText = norm(rec.getResult(stream).text).trim()
-          val finalText = punctuate(rawText)
-          val endMs = SystemClock.elapsedRealtime() - endStart
-          stream.release()
-          val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
-          Log.d(TAG, "final($lang): '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
-          onStats("Конец: $endMs мс. Блок 100 мс: средн. $avgMs, макс. $maxChunkMs мс")
-          if (finalText.isBlank()) {
-            onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
-          } else {
-            onFinal(finalText)
-          }
-        } catch (e: Throwable) {
-          Log.e(TAG, "recognition failed", e)
-          onError("Ошибка распознавания: ${e.message}")
-        } finally {
-          try {
-            audio?.stop()
-          } catch (_: Throwable) {
-          }
-          audio?.release()
-          isRecording = false
+        if (lang == "en") {
+          runWhisper(onReady, onFinal, onError, onStats, onDecoding)
+        } else {
+          runStreaming(onReady, onPartial, onFinal, onError, onStats)
         }
       }.also { it.start() }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun runWhisper(
+    onReady: () -> Unit,
+    onFinal: (String) -> Unit,
+    onError: (String) -> Unit,
+    onStats: (String) -> Unit,
+    onDecoding: () -> Unit,
+  ) {
+    var audio: AudioRecord? = null
+    var vad: Vad? = null
+    try {
+      val rec = ensureWhisper()
+      val v = newVad()
+      vad = v
+      val minBuf =
+        AudioRecord.getMinBufferSize(
+          SAMPLE_RATE,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+        )
+      audio =
+        AudioRecord(
+          MediaRecorder.AudioSource.MIC,
+          SAMPLE_RATE,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          maxOf(minBuf, SAMPLE_RATE * 2 * RECORD_BUFFER_SECONDS),
+        )
+      if (audio.state != AudioRecord.STATE_INITIALIZED) {
+        onError("Микрофон недоступен")
+        return
+      }
+      audio.startRecording()
+      onReady()
+
+      val texts = ArrayList<String>()
+      var decodeMs = 0L
+      var speechSamples = 0
+
+      fun drain() {
+        while (!v.empty()) {
+          val seg = v.front()
+          v.pop()
+          onDecoding()
+          val t0 = SystemClock.elapsedRealtime()
+          val stream = rec.createStream()
+          stream.acceptWaveform(seg.samples, SAMPLE_RATE)
+          rec.decode(stream)
+          val t = rec.getResult(stream).text.trim()
+          stream.release()
+          decodeMs += SystemClock.elapsedRealtime() - t0
+          speechSamples += seg.samples.size
+          Log.d(TAG, "whisper segment: '$t'")
+          if (t.isNotBlank()) texts.add(t)
+        }
+      }
+
+      val buffer = ShortArray(SAMPLE_RATE / 10)
+      var totalSamples = 0L
+      var maxAmp = 0
+      var gotSegment = false
+      val startedAt = System.currentTimeMillis()
+      while (isRecording && !gotSegment) {
+        val n = audio.read(buffer, 0, buffer.size)
+        if (n <= 0) continue
+        totalSamples += n
+        for (i in 0 until n) {
+          val a = abs(buffer[i].toInt())
+          if (a > maxAmp) maxAmp = a
+        }
+        v.acceptWaveform(FloatArray(n) { buffer[it] / 32768f })
+        if (!v.empty()) gotSegment = true
+        if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
+      }
+      try {
+        audio.stop()
+      } catch (_: Throwable) {
+      }
+      if (!gotSegment) v.flush()
+      drain()
+
+      val finalText = texts.joinToString(" ").trim()
+      Log.d(TAG, "whisper final: '$finalText' samples=$totalSamples maxAmp=$maxAmp decodeMs=$decodeMs")
+      onStats("Whisper: $decodeMs мс на ${(speechSamples / 1600) / 10.0} с речи")
+      if (finalText.isBlank()) {
+        onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
+      } else {
+        onFinal(finalText)
+      }
+    } catch (e: Throwable) {
+      Log.e(TAG, "whisper recognition failed", e)
+      onError("Ошибка распознавания: ${e.message}")
+    } finally {
+      try {
+        audio?.stop()
+      } catch (_: Throwable) {
+      }
+      audio?.release()
+      try {
+        vad?.release()
+      } catch (_: Throwable) {
+      }
+      isRecording = false
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun runStreaming(
+    onReady: () -> Unit,
+    onPartial: (String) -> Unit,
+    onFinal: (String) -> Unit,
+    onError: (String) -> Unit,
+    onStats: (String) -> Unit,
+  ) {
+    var audio: AudioRecord? = null
+    try {
+      val rec = ensureLoaded()
+      val stream = rec.createStream()
+      val minBuf =
+        AudioRecord.getMinBufferSize(
+          SAMPLE_RATE,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+        )
+      audio =
+        AudioRecord(
+          MediaRecorder.AudioSource.MIC,
+          SAMPLE_RATE,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          maxOf(minBuf, SAMPLE_RATE * 2 * RECORD_BUFFER_SECONDS),
+        )
+      if (audio.state != AudioRecord.STATE_INITIALIZED) {
+        onError("Микрофон недоступен")
+        return
+      }
+      audio.startRecording()
+      onReady()
+      val buffer = ShortArray(SAMPLE_RATE / 10)
+      var lastText = ""
+      var heardSpeech = false
+      var totalSamples = 0L
+      var maxAmp = 0
+      var maxChunkMs = 0L
+      var sumChunkMs = 0L
+      var chunks = 0L
+      val startedAt = System.currentTimeMillis()
+      while (isRecording) {
+        val n = audio.read(buffer, 0, buffer.size)
+        if (n <= 0) continue
+        totalSamples += n
+        for (i in 0 until n) {
+          val a = abs(buffer[i].toInt())
+          if (a > maxAmp) maxAmp = a
+        }
+        val t0 = SystemClock.elapsedRealtime()
+        val samples = FloatArray(n) { buffer[it] / 32768f }
+        stream.acceptWaveform(samples, SAMPLE_RATE)
+        while (rec.isReady(stream)) {
+          rec.decode(stream)
+        }
+        val text = rec.getResult(stream).text
+        val chunkMs = SystemClock.elapsedRealtime() - t0
+        chunks++
+        sumChunkMs += chunkMs
+        if (chunkMs > maxChunkMs) maxChunkMs = chunkMs
+        if (text != lastText) {
+          lastText = text
+          Log.d(TAG, "partial: $text")
+          onPartial(text)
+        }
+        if (text.isNotBlank()) heardSpeech = true
+        if (rec.isEndpoint(stream)) {
+          if (heardSpeech) break else rec.reset(stream)
+        }
+        if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
+      }
+      val endStart = SystemClock.elapsedRealtime()
+      stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
+      stream.inputFinished()
+      while (rec.isReady(stream)) {
+        rec.decode(stream)
+      }
+      val finalText = rec.getResult(stream).text.trim()
+      val endMs = SystemClock.elapsedRealtime() - endStart
+      stream.release()
+      val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
+      Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
+      onStats("Конец: $endMs мс. Блок 100 мс: средн. $avgMs, макс. $maxChunkMs мс")
+      if (finalText.isBlank()) {
+        onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
+      } else {
+        onFinal(finalText)
+      }
+    } catch (e: Throwable) {
+      Log.e(TAG, "recognition failed", e)
+      onError("Ошибка распознавания: ${e.message}")
+    } finally {
+      try {
+        audio?.stop()
+      } catch (_: Throwable) {
+      }
+      audio?.release()
+      isRecording = false
+    }
   }
 
   fun stop() {
@@ -280,8 +403,8 @@ class OfflineRussianRecognizer(
     worker?.join(1000)
     recognizer?.release()
     recognizer = null
-    punct?.release()
-    punct = null
+    whisper?.release()
+    whisper = null
   }
 }
 
@@ -290,7 +413,7 @@ private fun joinText(
   spoken: String,
 ): String = if (base.isBlank()) spoken else "${base.trimEnd()} $spoken"
 
-// Offline speech input (sherpa-onnx): Russian (T-one) and English (zipformer).
+// Offline speech input (sherpa-onnx): Russian (T-one) and English (Whisper).
 // Other source languages keep using the system recognizer.
 @Composable
 fun rememberOfflineSpeechInput(
@@ -337,6 +460,7 @@ fun rememberOfflineSpeechInput(
       },
       onError = { message -> toast(message) },
       onStats = { message -> toast(message) },
+      onDecoding = { toast("Распознаю…") },
     )
   }
 
