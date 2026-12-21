@@ -49,6 +49,15 @@ jobs:
         cp sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx app/src/main/assets/punct_en/model.onnx
         cp sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab app/src/main/assets/punct_en/bpe.vocab
         rm -rf punct.tar.bz2 sherpa-onnx-online-punct-en-2024-08-06
+        curl -L --fail -o wh.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2
+        tar xjf wh.tar.bz2
+        mkdir -p app/src/main/assets/asr_whisper
+        cp sherpa-onnx-whisper-base.en/base.en-encoder.int8.onnx app/src/main/assets/asr_whisper/encoder.onnx
+        cp sherpa-onnx-whisper-base.en/base.en-decoder.int8.onnx app/src/main/assets/asr_whisper/decoder.onnx
+        cp sherpa-onnx-whisper-base.en/base.en-tokens.txt app/src/main/assets/asr_whisper/tokens.txt
+        rm -rf wh.tar.bz2 sherpa-onnx-whisper-base.en
+        mkdir -p app/src/main/assets/vad
+        curl -L --fail -o app/src/main/assets/vad/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
     - name: Compute image tag
       id: img
       run: |
