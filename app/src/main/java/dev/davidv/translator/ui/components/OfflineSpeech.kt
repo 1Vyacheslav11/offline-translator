@@ -35,6 +35,7 @@ private const val TAG = "OfflineSpeech"
 private const val SAMPLE_RATE = 16000
 private const val MAX_RECORD_MS = 30000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
+private const val RECORD_BUFFER_SECONDS = 10
 
 class OfflineRussianRecognizer(
   private val context: Context,
@@ -111,6 +112,7 @@ class OfflineRussianRecognizer(
     onPartial: (String) -> Unit,
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
+    onStats: (String) -> Unit = {},
   ) {
     if (isRecording) return
     isRecording = true
@@ -132,7 +134,7 @@ class OfflineRussianRecognizer(
               SAMPLE_RATE,
               AudioFormat.CHANNEL_IN_MONO,
               AudioFormat.ENCODING_PCM_16BIT,
-              maxOf(minBuf, SAMPLE_RATE),
+              maxOf(minBuf, SAMPLE_RATE * 2 * RECORD_BUFFER_SECONDS),
             )
           if (audio.state != AudioRecord.STATE_INITIALIZED) {
             onError("Микрофон недоступен")
@@ -145,6 +147,9 @@ class OfflineRussianRecognizer(
           var heardSpeech = false
           var totalSamples = 0L
           var maxAmp = 0
+          var maxChunkMs = 0L
+          var sumChunkMs = 0L
+          var chunks = 0L
           val startedAt = System.currentTimeMillis()
           while (isRecording) {
             val n = audio.read(buffer, 0, buffer.size)
@@ -154,12 +159,17 @@ class OfflineRussianRecognizer(
               val a = abs(buffer[i].toInt())
               if (a > maxAmp) maxAmp = a
             }
+            val t0 = SystemClock.elapsedRealtime()
             val samples = FloatArray(n) { buffer[it] / 32768f }
             stream.acceptWaveform(samples, SAMPLE_RATE)
             while (rec.isReady(stream)) {
               rec.decode(stream)
             }
             val text = rec.getResult(stream).text
+            val chunkMs = SystemClock.elapsedRealtime() - t0
+            chunks++
+            sumChunkMs += chunkMs
+            if (chunkMs > maxChunkMs) maxChunkMs = chunkMs
             if (text != lastText) {
               lastText = text
               Log.d(TAG, "partial: $text")
@@ -171,14 +181,18 @@ class OfflineRussianRecognizer(
             }
             if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
           }
+          val endStart = SystemClock.elapsedRealtime()
           stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
           stream.inputFinished()
           while (rec.isReady(stream)) {
             rec.decode(stream)
           }
           val finalText = rec.getResult(stream).text.trim()
+          val endMs = SystemClock.elapsedRealtime() - endStart
           stream.release()
-          Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp")
+          val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
+          Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
+          onStats("Конец: $endMs мс. Блок 100 мс: средн. $avgMs, макс. $maxChunkMs мс")
           if (finalText.isBlank()) {
             onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
           } else {
@@ -259,6 +273,7 @@ fun rememberOfflineSpeechInput(
         main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, spoken))) }
       },
       onError = { message -> toast(message) },
+      onStats = { message -> toast(message) },
     )
   }
 
