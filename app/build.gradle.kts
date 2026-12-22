@@ -22,7 +22,7 @@ android {
     }
   }
   defaultConfig {
-    applicationId = "dev.davidv.translator"
+    applicationId = "com.reoro.translator"
     minSdk = 23
     targetSdk = 36
     versionCode = 33
