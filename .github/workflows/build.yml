@@ -35,20 +35,6 @@ jobs:
         cp sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt app/src/main/assets/asr/
         cp sherpa-onnx-streaming-t-one-russian-2025-09-08/0.wav app/src/main/assets/asr/test.wav
         rm -rf model.tar.bz2 sherpa-onnx-streaming-t-one-russian-2025-09-08
-        curl -L --fail -o en.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-        tar xjf en.tar.bz2
-        mkdir -p app/src/main/assets/asr_en
-        cp sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/encoder-epoch-99-avg-1.int8.onnx app/src/main/assets/asr_en/encoder.onnx
-        cp sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/decoder-epoch-99-avg-1.int8.onnx app/src/main/assets/asr_en/decoder.onnx
-        cp sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/joiner-epoch-99-avg-1.int8.onnx app/src/main/assets/asr_en/joiner.onnx
-        cp sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/tokens.txt app/src/main/assets/asr_en/tokens.txt
-        rm -rf en.tar.bz2 sherpa-onnx-streaming-zipformer-en-20M-2023-02-17
-        curl -L --fail -o punct.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2
-        tar xjf punct.tar.bz2
-        mkdir -p app/src/main/assets/punct_en
-        cp sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx app/src/main/assets/punct_en/model.onnx
-        cp sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab app/src/main/assets/punct_en/bpe.vocab
-        rm -rf punct.tar.bz2 sherpa-onnx-online-punct-en-2024-08-06
         curl -L --fail -o wh.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2
         tar xjf wh.tar.bz2
         mkdir -p app/src/main/assets/asr_whisper
