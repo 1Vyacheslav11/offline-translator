@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">Translator</string>
+    <string name="app_name" translatable="false">Reoro Translator</string>
     <string name="stop">Stop</string>
     <string name="pause">Pause</string>
     <string name="resume">Resume</string>
