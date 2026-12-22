@@ -8,7 +8,7 @@
     android:shortcutLongLabel="@string/shortcut_live_camera_long">
     <intent
       android:action="dev.davidv.translator.OPEN_LIVE_CAMERA"
-      android:targetPackage="dev.davidv.translator"
+      android:targetPackage="com.reoro.translator"
       android:targetClass="dev.davidv.translator.MainActivity" />
   </shortcut>
 </shortcuts>
