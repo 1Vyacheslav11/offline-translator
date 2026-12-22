@@ -1371,7 +1371,7 @@ fun SettingsScreen(
           clipboard.setPrimaryClip(ClipData.newPlainText("App logs", captureAppLogs()))
           Toast.makeText(context, context.getString(R.string.settings_logs_copied), Toast.LENGTH_SHORT).show()
           context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/DavidVentura/offline-translator/issues")),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/1Vyacheslav11/offline-translator/issues")),
           )
         },
         onSupport = {
