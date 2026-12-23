@@ -5,12 +5,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
@@ -43,6 +47,7 @@ private const val SAMPLE_RATE = 16000
 private const val MAX_RECORD_MS = 30000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
 private const val RECORD_BUFFER_SECONDS = 10
+private const val CUE_DELAY_MS = 250L
 
 // Offline recognizer: "ru" = T-one CTC (streaming),
 // "en" = Whisper base.en (non-streaming) + Silero VAD to find the end of a phrase.
@@ -174,15 +179,17 @@ class OfflineRussianRecognizer(
     onError: (String) -> Unit,
     onStats: (String) -> Unit = {},
     onDecoding: () -> Unit = {},
+    onBeforeRecord: () -> Unit = {},
+    onRecordingEnded: () -> Unit = {},
   ) {
     if (isRecording) return
     isRecording = true
     worker =
       Thread {
         if (lang == "en") {
-          runWhisper(onReady, onFinal, onError, onStats, onDecoding)
+          runWhisper(onReady, onFinal, onError, onStats, onDecoding, onBeforeRecord, onRecordingEnded)
         } else {
-          runStreaming(onReady, onPartial, onFinal, onError, onStats)
+          runStreaming(onReady, onPartial, onFinal, onError, onStats, onBeforeRecord, onRecordingEnded)
         }
       }.also { it.start() }
   }
@@ -194,6 +201,8 @@ class OfflineRussianRecognizer(
     onError: (String) -> Unit,
     onStats: (String) -> Unit,
     onDecoding: () -> Unit,
+    onBeforeRecord: () -> Unit,
+    onRecordingEnded: () -> Unit,
   ) {
     var audio: AudioRecord? = null
     var vad: Vad? = null
@@ -219,6 +228,9 @@ class OfflineRussianRecognizer(
         onError("Микрофон недоступен")
         return
       }
+      // Play the "start" cue first, so it is not picked up by the microphone.
+      onBeforeRecord()
+      Thread.sleep(CUE_DELAY_MS)
       audio.startRecording()
       onReady()
 
@@ -265,6 +277,7 @@ class OfflineRussianRecognizer(
         audio.stop()
       } catch (_: Throwable) {
       }
+      onRecordingEnded()
       if (!gotSegment) v.flush()
       drain()
 
@@ -300,6 +313,8 @@ class OfflineRussianRecognizer(
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
     onStats: (String) -> Unit,
+    onBeforeRecord: () -> Unit,
+    onRecordingEnded: () -> Unit,
   ) {
     var audio: AudioRecord? = null
     try {
@@ -323,6 +338,9 @@ class OfflineRussianRecognizer(
         onError("Микрофон недоступен")
         return
       }
+      // Play the "start" cue first, so it is not picked up by the microphone.
+      onBeforeRecord()
+      Thread.sleep(CUE_DELAY_MS)
       audio.startRecording()
       onReady()
       val buffer = ShortArray(SAMPLE_RATE / 10)
@@ -364,6 +382,7 @@ class OfflineRussianRecognizer(
         }
         if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
       }
+      onRecordingEnded()
       val endStart = SystemClock.elapsedRealtime()
       stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
       stream.inputFinished()
@@ -422,6 +441,7 @@ fun rememberOfflineSpeechInput(
   onMessage: (TranslatorMessage) -> Unit,
 ): (() -> Unit)? {
   val context = LocalContext.current
+  val view = LocalView.current
   val googleInput = rememberSpeechInput(input = input, from = from, onMessage = onMessage)
   val currentInput by rememberUpdatedState(input)
   val currentOnMessage by rememberUpdatedState(onMessage)
@@ -438,8 +458,41 @@ fun rememberOfflineSpeechInput(
     main.post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
   }
 
+  // Short sound + vibration. Tones follow the notification volume.
+  fun cue(
+    tone: Int,
+    haptic: Boolean,
+  ) {
+    main.post {
+      try {
+        val generator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70)
+        generator.startTone(tone, 150)
+        main.postDelayed({
+          try {
+            generator.release()
+          } catch (_: Throwable) {
+          }
+        }, 500)
+      } catch (_: Throwable) {
+      }
+      if (haptic) {
+        try {
+          view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+  }
+
   LaunchedEffect(from.code) {
-    if (supported) recognizer.preload { toast("Самотест модели: $it") }
+    if (supported) {
+      recognizer.preload { result ->
+        // Only report problems; a healthy self-test stays silent.
+        if (result.startsWith("ошибка") || result == "ПУСТО") {
+          toast("Модель не загрузилась: $result")
+        }
+      }
+    }
   }
 
   fun startListening() {
@@ -458,9 +511,13 @@ fun rememberOfflineSpeechInput(
       onFinal = { spoken ->
         main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, spoken))) }
       },
-      onError = { message -> toast(message) },
-      onStats = { message -> toast(message) },
+      onError = { message ->
+        toast(message)
+        cue(ToneGenerator.TONE_PROP_NACK, false)
+      },
       onDecoding = { toast("Распознаю…") },
+      onBeforeRecord = { cue(ToneGenerator.TONE_PROP_BEEP, true) },
+      onRecordingEnded = { cue(ToneGenerator.TONE_PROP_ACK, true) },
     )
   }
 
