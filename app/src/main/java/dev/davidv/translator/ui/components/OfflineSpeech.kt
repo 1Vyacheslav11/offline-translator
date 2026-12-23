@@ -44,13 +44,28 @@ import kotlin.math.abs
 
 private const val TAG = "OfflineSpeech"
 private const val SAMPLE_RATE = 16000
-private const val MAX_RECORD_MS = 30000L
+private const val MAX_RECORD_MS = 180000L
 private const val UI_UPDATE_INTERVAL_MS = 700L
-private const val RECORD_BUFFER_SECONDS = 10
+private const val RECORD_BUFFER_SECONDS = 30
 private const val CUE_DELAY_MS = 250L
 
+// Recording stops by itself when nothing is said for this long.
+private const val AUTO_STOP_SILENCE_MS = 15000L
+
+// Warn when one phrase is spoken without a pause for this long.
+// English: Whisper handles up to about 25 s per piece. Russian: the T-one
+// recognizer closes a phrase by itself at about 20 s, so we warn a bit earlier.
+private const val LONG_PHRASE_WARN_EN_MS = 20000L
+private const val LONG_PHRASE_WARN_RU_MS = 18000L
+
+private fun joinParts(
+  parts: List<String>,
+  extra: String = "",
+): String = (parts + extra).filter { it.isNotBlank() }.joinToString(" ").trim()
+
 // Offline recognizer: "ru" = T-one CTC (streaming),
-// "en" = Whisper base.en (non-streaming) + Silero VAD to find the end of a phrase.
+// "en" = Whisper base.en (non-streaming) + Silero VAD to split phrases.
+// Recording is started and stopped with the microphone button.
 class OfflineRussianRecognizer(
   private val context: Context,
   private val lang: String = "ru",
@@ -181,15 +196,23 @@ class OfflineRussianRecognizer(
     onDecoding: () -> Unit = {},
     onBeforeRecord: () -> Unit = {},
     onRecordingEnded: () -> Unit = {},
+    onLongPhrase: () -> Unit = {},
+    onAutoStop: () -> Unit = {},
   ) {
     if (isRecording) return
     isRecording = true
     worker =
       Thread {
         if (lang == "en") {
-          runWhisper(onReady, onFinal, onError, onStats, onDecoding, onBeforeRecord, onRecordingEnded)
+          runWhisper(
+            onReady, onPartial, onFinal, onError, onStats, onDecoding,
+            onBeforeRecord, onRecordingEnded, onLongPhrase, onAutoStop,
+          )
         } else {
-          runStreaming(onReady, onPartial, onFinal, onError, onStats, onBeforeRecord, onRecordingEnded)
+          runStreaming(
+            onReady, onPartial, onFinal, onError, onStats,
+            onBeforeRecord, onRecordingEnded, onLongPhrase, onAutoStop,
+          )
         }
       }.also { it.start() }
   }
@@ -197,12 +220,15 @@ class OfflineRussianRecognizer(
   @SuppressLint("MissingPermission")
   private fun runWhisper(
     onReady: () -> Unit,
+    onPartial: (String) -> Unit,
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
     onStats: (String) -> Unit,
     onDecoding: () -> Unit,
     onBeforeRecord: () -> Unit,
     onRecordingEnded: () -> Unit,
+    onLongPhrase: () -> Unit,
+    onAutoStop: () -> Unit,
   ) {
     var audio: AudioRecord? = null
     var vad: Vad? = null
@@ -259,9 +285,12 @@ class OfflineRussianRecognizer(
       val buffer = ShortArray(SAMPLE_RATE / 10)
       var totalSamples = 0L
       var maxAmp = 0
-      var gotSegment = false
+      var lastActivityAt = SystemClock.elapsedRealtime()
+      var speechStartAt = 0L
+      var longWarned = false
+      var autoStopped = false
       val startedAt = System.currentTimeMillis()
-      while (isRecording && !gotSegment) {
+      while (isRecording) {
         val n = audio.read(buffer, 0, buffer.size)
         if (n <= 0) continue
         totalSamples += n
@@ -270,7 +299,33 @@ class OfflineRussianRecognizer(
           if (a > maxAmp) maxAmp = a
         }
         v.acceptWaveform(FloatArray(n) { buffer[it] / 32768f })
-        if (!v.empty()) gotSegment = true
+
+        var now = SystemClock.elapsedRealtime()
+        if (v.isSpeechDetected()) {
+          lastActivityAt = now
+          if (speechStartAt == 0L) {
+            speechStartAt = now
+            longWarned = false
+          } else if (!longWarned && now - speechStartAt > LONG_PHRASE_WARN_EN_MS) {
+            longWarned = true
+            onLongPhrase()
+          }
+        } else {
+          speechStartAt = 0L
+        }
+
+        if (!v.empty()) {
+          // Finished phrases are decoded right away while the microphone keeps recording.
+          drain()
+          if (texts.isNotEmpty()) onPartial(joinParts(texts))
+          now = SystemClock.elapsedRealtime()
+          lastActivityAt = now
+        }
+
+        if (now - lastActivityAt > AUTO_STOP_SILENCE_MS) {
+          autoStopped = true
+          break
+        }
         if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
       }
       try {
@@ -278,15 +333,16 @@ class OfflineRussianRecognizer(
       } catch (_: Throwable) {
       }
       onRecordingEnded()
-      if (!gotSegment) v.flush()
+      v.flush()
       drain()
 
-      val finalText = texts.joinToString(" ").trim()
+      val finalText = joinParts(texts)
       Log.d(TAG, "whisper final: '$finalText' samples=$totalSamples maxAmp=$maxAmp decodeMs=$decodeMs")
       onStats("Whisper: $decodeMs мс на ${(speechSamples / 1600) / 10.0} с речи")
       if (finalText.isBlank()) {
-        onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
+        if (autoStopped) onAutoStop() else onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
       } else {
+        if (autoStopped) onAutoStop()
         onFinal(finalText)
       }
     } catch (e: Throwable) {
@@ -315,6 +371,8 @@ class OfflineRussianRecognizer(
     onStats: (String) -> Unit,
     onBeforeRecord: () -> Unit,
     onRecordingEnded: () -> Unit,
+    onLongPhrase: () -> Unit,
+    onAutoStop: () -> Unit,
   ) {
     var audio: AudioRecord? = null
     try {
@@ -344,8 +402,13 @@ class OfflineRussianRecognizer(
       audio.startRecording()
       onReady()
       val buffer = ShortArray(SAMPLE_RATE / 10)
-      var lastText = ""
-      var heardSpeech = false
+      val texts = ArrayList<String>()
+      var lastShown = ""
+      var segmentStartAt = 0L
+      var longWarned = false
+      var lastActivityAt = SystemClock.elapsedRealtime()
+      var autoStopped = false
+      var lastRaw = ""
       var totalSamples = 0L
       var maxAmp = 0
       var maxChunkMs = 0L
@@ -366,19 +429,46 @@ class OfflineRussianRecognizer(
         while (rec.isReady(stream)) {
           rec.decode(stream)
         }
-        val text = rec.getResult(stream).text
-        val chunkMs = SystemClock.elapsedRealtime() - t0
+        val cur = rec.getResult(stream).text
+        val now = SystemClock.elapsedRealtime()
+        val chunkMs = now - t0
         chunks++
         sumChunkMs += chunkMs
         if (chunkMs > maxChunkMs) maxChunkMs = chunkMs
-        if (text != lastText) {
-          lastText = text
-          Log.d(TAG, "partial: $text")
-          onPartial(text)
+
+        if (cur.isNotBlank()) {
+          if (segmentStartAt == 0L) {
+            segmentStartAt = now
+            longWarned = false
+          }
+          if (cur != lastRaw) lastActivityAt = now
         }
-        if (text.isNotBlank()) heardSpeech = true
+        lastRaw = cur
+
+        val shown = joinParts(texts, cur)
+        if (shown != lastShown) {
+          lastShown = shown
+          Log.d(TAG, "partial: $shown")
+          onPartial(shown)
+        }
+
+        if (segmentStartAt != 0L && !longWarned && now - segmentStartAt > LONG_PHRASE_WARN_RU_MS) {
+          longWarned = true
+          onLongPhrase()
+        }
+
         if (rec.isEndpoint(stream)) {
-          if (heardSpeech) break else rec.reset(stream)
+          // A pause closes this piece of text, recording goes on until the button is pressed again.
+          if (cur.isNotBlank()) texts.add(cur.trim())
+          rec.reset(stream)
+          lastRaw = ""
+          segmentStartAt = 0L
+          lastActivityAt = now
+        }
+
+        if (now - lastActivityAt > AUTO_STOP_SILENCE_MS) {
+          autoStopped = true
+          break
         }
         if (System.currentTimeMillis() - startedAt > MAX_RECORD_MS) break
       }
@@ -389,15 +479,18 @@ class OfflineRussianRecognizer(
       while (rec.isReady(stream)) {
         rec.decode(stream)
       }
-      val finalText = rec.getResult(stream).text.trim()
+      val last = rec.getResult(stream).text.trim()
+      if (last.isNotBlank()) texts.add(last)
+      val finalText = joinParts(texts)
       val endMs = SystemClock.elapsedRealtime() - endStart
       stream.release()
       val avgMs = if (chunks > 0) sumChunkMs / chunks else 0
       Log.d(TAG, "final: '$finalText' samples=$totalSamples maxAmp=$maxAmp end=$endMs max=$maxChunkMs avg=$avgMs")
       onStats("Конец: $endMs мс. Блок 100 мс: средн. $avgMs, макс. $maxChunkMs мс")
       if (finalText.isBlank()) {
-        onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
+        if (autoStopped) onAutoStop() else onError("Нет текста. Пик=$maxAmp из 32768, ${totalSamples / SAMPLE_RATE} с")
       } else {
+        if (autoStopped) onAutoStop()
         onFinal(finalText)
       }
     } catch (e: Throwable) {
@@ -454,8 +547,13 @@ fun rememberOfflineSpeechInput(
     onDispose { recognizer.release() }
   }
 
-  fun toast(text: String) {
-    main.post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
+  fun toast(
+    text: String,
+    long: Boolean = true,
+  ) {
+    main.post {
+      Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
   }
 
   // Short sound + vibration. Tones follow the notification volume.
@@ -500,7 +598,7 @@ fun rememberOfflineSpeechInput(
     var lastUiUpdate = 0L
     if (!recognizer.isLoaded()) toast("Загрузка модели, подождите…")
     recognizer.start(
-      onReady = { toast("Говорите…") },
+      onReady = { toast("Говорите. Нажмите на микрофон ещё раз, чтобы закончить") },
       onPartial = { partial ->
         val now = SystemClock.uptimeMillis()
         if (partial.isNotBlank() && now - lastUiUpdate >= UI_UPDATE_INTERVAL_MS) {
@@ -515,9 +613,14 @@ fun rememberOfflineSpeechInput(
         toast(message)
         cue(ToneGenerator.TONE_PROP_NACK, false)
       },
-      onDecoding = { toast("Распознаю…") },
+      onDecoding = { toast("Распознаю…", long = false) },
       onBeforeRecord = { cue(ToneGenerator.TONE_PROP_BEEP, true) },
       onRecordingEnded = { cue(ToneGenerator.TONE_PROP_ACK, true) },
+      onLongPhrase = {
+        toast("Длинная фраза: сделайте паузу, так перевод будет точнее")
+        cue(ToneGenerator.TONE_PROP_BEEP2, true)
+      },
+      onAutoStop = { toast("Запись остановлена: давно нет речи") },
     )
   }
 
