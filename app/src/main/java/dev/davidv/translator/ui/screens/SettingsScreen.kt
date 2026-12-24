@@ -665,6 +665,65 @@ fun SettingsScreen(
         }
       }
 
+      // Voice input section (sound cues and vibration)
+      val voicePrefs = LocalContext.current.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+      var soundCuesOn by remember { mutableStateOf(voicePrefs.getBoolean("voice_sound_cues", true)) }
+      var vibrationOn by remember { mutableStateOf(voicePrefs.getBoolean("voice_vibration", true)) }
+      AppCard(
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Голосовой ввод",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Звуковые сигналы",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+            Switch(
+              checked = soundCuesOn,
+              onCheckedChange = { enabled ->
+                soundCuesOn = enabled
+                voicePrefs.edit().putBoolean("voice_sound_cues", enabled).apply()
+              },
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Вибрация",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+            Switch(
+              checked = vibrationOn,
+              onCheckedChange = { enabled ->
+                vibrationOn = enabled
+                voicePrefs.edit().putBoolean("voice_vibration", enabled).apply()
+              },
+            )
+          }
+        }
+      }
+      
       // Text to Speech Section
       AppCard(
         modifier = Modifier.fillMaxWidth().testTag("export-section:Text to speech"),
