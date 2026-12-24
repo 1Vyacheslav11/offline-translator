@@ -21,8 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
@@ -57,6 +59,13 @@ private const val AUTO_STOP_SILENCE_MS = 15000L
 // recognizer closes a phrase by itself at about 20 s, so we warn a bit earlier.
 private const val LONG_PHRASE_WARN_EN_MS = 20000L
 private const val LONG_PHRASE_WARN_RU_MS = 18000L
+
+// What the microphone button shows on screen.
+enum class VoicePhase { IDLE, LOADING, LISTENING, RECOGNIZING }
+
+object VoiceInputState {
+  var phase by mutableStateOf(VoicePhase.IDLE)
+}
 
 private fun joinParts(
   parts: List<String>,
@@ -544,7 +553,10 @@ fun rememberOfflineSpeechInput(
   val supported = from.code == "ru" || from.code == "en"
 
   DisposableEffect(recognizer) {
-    onDispose { recognizer.release() }
+    onDispose {
+      recognizer.release()
+      VoiceInputState.phase = VoicePhase.IDLE
+    }
   }
 
   fun toast(
@@ -556,7 +568,7 @@ fun rememberOfflineSpeechInput(
     }
   }
 
-    // Short sound + vibration. Tones follow the notification volume.
+  // Short sound + vibration. Tones follow the notification volume.
   // Both can be switched off in the app settings.
   fun cue(
     tone: Int,
@@ -597,12 +609,20 @@ fun rememberOfflineSpeechInput(
     }
   }
 
+  fun setPhase(phase: VoicePhase) {
+    main.post { VoiceInputState.phase = phase }
+  }
+
   fun startListening() {
     val base = currentInput
+    setPhase(VoicePhase.LOADING)
     var lastUiUpdate = 0L
     if (!recognizer.isLoaded()) toast("Загрузка модели, подождите…")
     recognizer.start(
-      onReady = { toast("Говорите. Нажмите на микрофон ещё раз, чтобы закончить") },
+      onReady = {
+        toast("Говорите. Нажмите на микрофон ещё раз, чтобы закончить")
+        setPhase(VoicePhase.LISTENING)
+      },
       onPartial = { partial ->
         val now = SystemClock.uptimeMillis()
         if (partial.isNotBlank() && now - lastUiUpdate >= UI_UPDATE_INTERVAL_MS) {
@@ -612,19 +632,27 @@ fun rememberOfflineSpeechInput(
       },
       onFinal = { spoken ->
         main.post { currentOnMessage(TranslatorMessage.TextInput(joinText(base, spoken))) }
+        setPhase(VoicePhase.IDLE)
       },
       onError = { message ->
         toast(message)
         cue(ToneGenerator.TONE_PROP_NACK, false)
+        setPhase(VoicePhase.IDLE)
       },
       onDecoding = { toast("Распознаю…", long = false) },
       onBeforeRecord = { cue(ToneGenerator.TONE_PROP_BEEP, true) },
-      onRecordingEnded = { cue(ToneGenerator.TONE_PROP_ACK, true) },
+      onRecordingEnded = {
+        cue(ToneGenerator.TONE_PROP_ACK, true)
+        setPhase(VoicePhase.RECOGNIZING)
+      },
       onLongPhrase = {
         toast("Длинная фраза: сделайте паузу, так перевод будет точнее")
         cue(ToneGenerator.TONE_PROP_BEEP2, true)
       },
-      onAutoStop = { toast("Запись остановлена: давно нет речи") },
+      onAutoStop = {
+        toast("Запись остановлена: давно нет речи")
+        setPhase(VoicePhase.IDLE)
+      },
     )
   }
 
