@@ -18,14 +18,24 @@
 package dev.davidv.translator.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +44,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -110,12 +122,66 @@ fun InputSourceRow(
     verticalAlignment = Alignment.CenterVertically,
   ) {
     sources.forEach { source ->
-      ActionPillButton(
-        iconRes = source.iconRes,
-        contentDescription = source.label,
-        onClick = source.onClick,
-      )
+      if (source.iconRes == R.drawable.mic && VoiceInputState.phase != VoicePhase.IDLE) {
+        VoiceActiveIndicator(contentDescription = source.label, onClick = source.onClick)
+      } else {
+        ActionPillButton(
+          iconRes = source.iconRes,
+          contentDescription = source.label,
+          onClick = source.onClick,
+        )
+      }
     }
+  }
+}
+
+// Shown instead of the plain microphone button while voice input is busy:
+// a red pulsing microphone with a caption while listening, purple while recognizing.
+@Composable
+private fun VoiceActiveIndicator(
+  contentDescription: String,
+  onClick: () -> Unit,
+) {
+  val phase = VoiceInputState.phase
+  val label =
+    when (phase) {
+      VoicePhase.LOADING -> "Подготовка…"
+      VoicePhase.LISTENING -> "Слушаю…"
+      VoicePhase.RECOGNIZING -> "Распознаю…"
+      VoicePhase.IDLE -> ""
+    }
+  val pulse = rememberInfiniteTransition(label = "voicePulse")
+  val pulseAlpha by pulse.animateFloat(
+    initialValue = 0.5f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(animation = tween(700), repeatMode = RepeatMode.Reverse),
+    label = "voicePulseAlpha",
+  )
+  val color = if (phase == VoicePhase.LISTENING) Color(0xFFD32F2F) else Color(0xFF7E57C2)
+  val buttonAlpha = if (phase == VoicePhase.LISTENING) pulseAlpha else 1f
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Surface(
+      modifier = Modifier.alpha(buttonAlpha),
+      shape = CircleShape,
+      color = color,
+    ) {
+      IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(36.dp),
+      ) {
+        Icon(
+          painterResource(id = R.drawable.mic),
+          contentDescription = contentDescription,
+          tint = Color.White,
+        )
+      }
+    }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      color = color,
+      modifier = Modifier.padding(start = 6.dp, end = 4.dp),
+    )
   }
 }
 
