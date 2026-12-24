@@ -556,24 +556,28 @@ fun rememberOfflineSpeechInput(
     }
   }
 
-  // Short sound + vibration. Tones follow the notification volume.
+    // Short sound + vibration. Tones follow the notification volume.
+  // Both can be switched off in the app settings.
   fun cue(
     tone: Int,
     haptic: Boolean,
   ) {
     main.post {
-      try {
-        val generator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70)
-        generator.startTone(tone, 150)
-        main.postDelayed({
-          try {
-            generator.release()
-          } catch (_: Throwable) {
-          }
-        }, 500)
-      } catch (_: Throwable) {
+      val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+      if (prefs.getBoolean("voice_sound_cues", true)) {
+        try {
+          val generator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70)
+          generator.startTone(tone, 150)
+          main.postDelayed({
+            try {
+              generator.release()
+            } catch (_: Throwable) {
+            }
+          }, 500)
+        } catch (_: Throwable) {
+        }
       }
-      if (haptic) {
+      if (haptic && prefs.getBoolean("voice_vibration", true)) {
         try {
           view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         } catch (_: Throwable) {
